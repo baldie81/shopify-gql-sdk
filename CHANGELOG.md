@@ -6,6 +6,8 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.8.0] - 2026-11-27
+
 ### Added
 
 - **OAuth with expiring offline tokens.** Custom apps can no longer be made in
@@ -435,7 +437,8 @@ silently** — read "Behaviour changes" before upgrading.
   collections, fulfillment orders, price lists, draft orders, gift cards,
   webhooks, metafields and definitions, translations, files and bulk operations.
 
-[Unreleased]: https://github.com/baldie81/shopify-gql-sdk/compare/v1.7.0...HEAD
+[Unreleased]: https://github.com/baldie81/shopify-gql-sdk/compare/v1.8.0...HEAD
+[1.8.0]: https://github.com/baldie81/shopify-gql-sdk/compare/v1.7.0...v1.8.0
 [1.7.0]: https://github.com/baldie81/shopify-gql-sdk/compare/v1.6.2...v1.7.0
 [1.6.2]: https://github.com/baldie81/shopify-gql-sdk/compare/v1.6.1...v1.6.2
 [1.6.1]: https://github.com/baldie81/shopify-gql-sdk/compare/v1.6.0...v1.6.1
