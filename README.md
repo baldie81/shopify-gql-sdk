@@ -54,9 +54,16 @@ REST Admin API, so this is GraphQL-only from the start.
 - **`Support\Gid`** — global-ID helpers (`gid://shopify/Product/123`).
 - **`Enums`** — `ProductStatus`, `MetafieldType`, `MediaContentType`,
   `BulkOperationStatus`, `BulkOperationType`, `WebhookTopic`, `ProductTranslatableField`.
+- **`Auth\OAuthClient`** — the OAuth authorization code grant with **expiring
+  offline tokens** (what apps created since December 1, 2026 must use), their
+  renewal, and the migration of an old non-expiring token.
+- **`Auth\RefreshingAccessToken`** — hands the client a token that is renewed
+  before it expires, from a **`Auth\TokenStore`** (`JsonFileTokenStore`,
+  `InMemoryTokenStore`, or your own).
 - **`Exceptions`** — `GraphQLException` (top-level errors / non-2xx), `ThrottledException`
   (cost-limit / 429), `TransportException`, `UploadException`, `PollTimeoutException`,
-  `MediaKeyStoreException`,
+  `MediaKeyStoreException`, `OAuthException`, `AuthorizationRequiredException`,
+  `TokenStoreException`,
   under a `ShopifyException` base.
 
 ## Quick start
@@ -81,6 +88,10 @@ downloads) and `maxRetries` (default 2).
 
 Already have a configured Guzzle client? `ShopifyClient::fromGuzzle($guzzle)` reads
 the API version from its `base_uri` (`…/admin/api/<version>/`).
+
+An app that has a fixed Admin API token (a custom app made in the Shopify admin
+before 2026) needs nothing more. An app made in the Dev Dashboard signs in with
+OAuth and renews its tokens: see [OAuth and expiring tokens](#oauth-and-expiring-tokens).
 
 ### Security notes
 
@@ -114,6 +125,135 @@ names, email, phone and the default address by default; pass a narrower
 `fields:` if your app isn't approved for them.
 - **Drop folders.** `MediaFolder::scan()` skips symbolic links, so a folder
   others can write to can't point an upload at a file elsewhere on the machine.
+
+## OAuth and expiring tokens
+
+Custom apps can no longer be made in the Shopify admin, and an app created on or
+after **December 1, 2026** only gets *expiring* offline tokens: an access token
+that lasts an hour and a refresh token that lasts 90 days. Every renewal replaces
+both. The SDK does the three parts of that:
+
+**1. Authorize once.** Someone who may install apps on the store opens a link,
+approves, and Shopify redirects to your app with a code.
+
+```php
+use Baldie81\ShopifyGraphQL\Auth\JsonFileTokenStore;
+use Baldie81\ShopifyGraphQL\Auth\OAuthClient;
+
+$oauth = new OAuthClient(
+    shop:         'my-store',
+    clientId:     '...',     // Dev Dashboard > the app > Settings
+    clientSecret: '...',
+);
+$store = new JsonFileTokenStore('/var/lib/my-app/shopify');   // or your own TokenStore
+
+// Start: keep the state in the session, send the browser to the link.
+$_SESSION['shopify_state'] = OAuthClient::newState();
+header('Location: ' . $oauth->authorizationUrl(
+    'https://my-app.example/shopify/callback',   // one of the app's redirect URLs, exactly
+    ['read_products', 'write_inventory'],
+    $_SESSION['shopify_state'],
+));
+
+// The redirect URL: check where it comes from, get the tokens, store them.
+$tokens = $oauth->authorize($_GET, $_SESSION['shopify_state']);
+$store->save($oauth->host(), $tokens);
+```
+
+`authorize()` refuses the redirect (`OAuthException`) unless its `hmac` is
+Shopify's signature, its `shop` is the shop the client was built for and its
+`state` is the one you started with. Only then is the code exchanged.
+
+**2. Use the API.** Give the client a token provider instead of a token. It is
+asked before every request and renews the token when it has a minute left, so a
+process that runs for hours keeps working:
+
+```php
+use Baldie81\ShopifyGraphQL\Auth\RefreshingAccessToken;
+use Baldie81\ShopifyGraphQL\Configuration;
+use Baldie81\ShopifyGraphQL\ShopifyClient;
+
+$shopify = ShopifyClient::create(
+    new Configuration(shop: 'my-store'),
+    new RefreshingAccessToken($oauth, $store),
+);
+```
+
+**3. Authorize again when asked.** `AuthorizationRequiredException` means there
+is nothing left to renew with: nothing was stored yet, the refresh token ran out
+(90 days without a renewal), or the app was uninstalled. Retrying doesn't help;
+someone has to go through step 1 again. An app that syncs at least once in 90
+days never gets there.
+
+### Where the tokens are kept
+
+A `TokenStore` keeps each shop's `TokenSet` and provides the lock renewals run
+under. **It must be durable and shared**: the refresh token changes with every
+renewal, so a store that is cleared, or one that two servers each have their
+own copy of, ends with a refresh token Shopify no longer accepts.
+
+- `JsonFileTokenStore($directory)` — one file per shop, readable by its owner
+  only, locked with `flock()`. For one server. Keep the directory outside the
+  web root and out of anything a deploy replaces.
+- `InMemoryTokenStore` — for tests.
+- Your own, for a database: three methods.
+
+```php
+final class DatabaseTokenStore implements TokenStore
+{
+    public function load(string $host): ?TokenSet
+    {
+        $row = /* SELECT tokens FROM shopify_tokens WHERE shop = $host */;
+
+        return $row === null ? null : TokenSet::fromArray(json_decode($this->decrypt($row), true));
+    }
+
+    public function save(string $host, TokenSet $tokens): void
+    {
+        /* upsert */ $this->encrypt(json_encode($tokens->toArray()));
+    }
+
+    public function synchronized(string $host, callable $work): mixed
+    {
+        /* SELECT GET_LOCK(...) */
+        try {
+            return $work();
+        } finally {
+            /* SELECT RELEASE_LOCK(...) */
+        }
+    }
+}
+```
+
+`TokenSet::toArray()` is the only way the tokens leave the object; dumps and
+`json_encode()` hide them and `serialize()` refuses. Store them encrypted.
+
+### Moving an old token over
+
+An app that still has a non-expiring token can swap it for an expiring pair
+without anyone approving anything:
+
+```php
+$store->save($oauth->host(), $oauth->migrate('shpat_...'));
+```
+
+The old token **stops working for good** the moment Shopify answers, so store
+the result first and change nothing else at the same time. Within 7 days the
+same call returns the same pair again, should the answer get lost.
+
+### What to tell apart
+
+| Exception | Meaning |
+|---|---|
+| `AuthorizationRequiredException` | no usable tokens; the app has to be authorized (again) |
+| `OAuthException` | the redirect failed a check, or Shopify refused a token request (`statusCode`, `error`, `errorDescription`) |
+| `TransportException` | no answer (tried again `maxRetries` times first, as are a 429 and a 5xx) |
+| `TokenStoreException` | the file store could not read, write or lock |
+
+The client secret and the tokens are only sent to the shop's own
+`*.myshopify.com` host (`allowCustomHost: true` on the `OAuthClient` lifts that,
+for a mock server), redirects are not followed, and neither shows in dumps or
+exception messages.
 
 ## Products
 

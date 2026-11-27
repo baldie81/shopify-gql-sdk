@@ -6,6 +6,9 @@ namespace Baldie81\ShopifyGraphQL;
 
 use GuzzleHttp\Client as GuzzleClient;
 use GuzzleHttp\ClientInterface;
+use GuzzleHttp\HandlerStack;
+use GuzzleHttp\Middleware;
+use Baldie81\ShopifyGraphQL\Auth\AccessTokenProvider;
 use Baldie81\ShopifyGraphQL\GraphQL\Client as GraphQLClient;
 use Baldie81\ShopifyGraphQL\MediaKeys\MediaKeyStore;
 use Baldie81\ShopifyGraphQL\Resource\BulkOperations;
@@ -23,6 +26,7 @@ use Baldie81\ShopifyGraphQL\Resource\Products;
 use Baldie81\ShopifyGraphQL\Resource\Translations;
 use Baldie81\ShopifyGraphQL\Resource\Variants;
 use Baldie81\ShopifyGraphQL\Resource\Webhooks;
+use Psr\Http\Message\RequestInterface;
 
 /**
  * Entry point for the SDK. Exposes the Shopify Admin GraphQL resources as
@@ -33,6 +37,9 @@ use Baldie81\ShopifyGraphQL\Resource\Webhooks;
  *       accessToken: 'shpat_...',
  *   ));
  *   $shopify->products()->get('123');
+ *
+ * An app that signs in with OAuth passes an {@see Auth\AccessTokenProvider}
+ * instead of a fixed token; see {@see create()}.
  */
 final class ShopifyClient
 {
@@ -70,10 +77,14 @@ final class ShopifyClient
      * Build a client from connection settings (the common case). The TLS and
      * connect-timeout settings also apply to the side channels (staged uploads,
      * bulk-result downloads), which talk to storage hosts rather than Shopify.
+     *
+     * With `$tokens`, the access token is asked from it before every request
+     * instead of being taken from the configuration: that is how an app whose
+     * tokens expire keeps working (see {@see Auth\RefreshingAccessToken}).
      */
-    public static function create(Configuration $config): self
+    public static function create(Configuration $config, ?AccessTokenProvider $tokens = null): self
     {
-        $guzzle = new GuzzleClient([
+        $options = [
             'base_uri'        => $config->baseUri(),
             'timeout'         => $config->timeout,
             'connect_timeout' => $config->connectTimeout,
@@ -87,7 +98,17 @@ final class ShopifyClient
                 'Content-Type'           => 'application/json',
                 'Accept'                 => 'application/json',
             ],
-        ]);
+        ];
+
+        if ($tokens !== null) {
+            unset($options['headers']['X-Shopify-Access-Token']);
+            $options['handler'] = HandlerStack::create();
+            $options['handler']->push(Middleware::mapRequest(
+                static fn (RequestInterface $request): RequestInterface => $request->withHeader('X-Shopify-Access-Token', $tokens->accessToken()),
+            ), 'shopify_access_token');
+        }
+
+        $guzzle = new GuzzleClient($options);
 
         $sideChannel = ['connect_timeout' => $config->connectTimeout, 'verify' => $config->verifySsl];
 

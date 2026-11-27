@@ -104,4 +104,12 @@ final class ConfigurationTest extends TestCase
         $this->expectException(\InvalidArgumentException::class);
         new Configuration('my-store', 't', apiVersion: '2026/10');
     }
+
+    public function testTheAccessTokenMayBeLeftOutForATokenProvider(): void
+    {
+        $config = new Configuration('my-store');
+
+        self::assertSame('', $config->accessToken);
+        self::assertSame('my-store.myshopify.com', $config->host());
+    }
 }

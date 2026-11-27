@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Baldie81\ShopifyGraphQL;
 
+use Baldie81\ShopifyGraphQL\Support\ShopHost;
+
 /**
  * Connection settings for the Shopify Admin GraphQL API.
  *
@@ -12,6 +14,10 @@ namespace Baldie81\ShopifyGraphQL;
  *       accessToken: 'shpat_...',         // Admin API access token
  *       apiVersion:  '2026-10',           // dated, quarterly; ~12-month support window
  *   );
+ *
+ * Leave `accessToken` out when the client gets its tokens from an
+ * {@see Auth\AccessTokenProvider} (an app that signs in with OAuth and renews
+ * its tokens): see `ShopifyClient::create()`.
  */
 final class Configuration implements \JsonSerializable
 {
@@ -45,7 +51,7 @@ final class Configuration implements \JsonSerializable
     public function __construct(
         public readonly string $shop,
         #[\SensitiveParameter]
-        public readonly string $accessToken,
+        public readonly string $accessToken = '',
         public readonly string $apiVersion = self::DEFAULT_API_VERSION,
         public readonly float $timeout = 30.0,
         public readonly float $connectTimeout = 10.0,
@@ -53,11 +59,19 @@ final class Configuration implements \JsonSerializable
         public readonly int $maxRetries = 2,
         public readonly bool $allowCustomHost = false,
     ) {
-        $this->host = self::resolveHost($shop, $allowCustomHost);
+        $this->host = ShopHost::resolve($shop, $allowCustomHost);
 
         if (preg_match('/^(\d{4}-\d{2}|unstable)$/', $apiVersion) !== 1) {
             throw new \InvalidArgumentException("Invalid API version \"{$apiVersion}\" (expected YYYY-MM or \"unstable\").");
         }
+    }
+
+    /**
+     * The hostname requests go to, e.g. `my-store.myshopify.com`.
+     */
+    public function host(): string
+    {
+        return $this->host;
     }
 
     /**
@@ -76,34 +90,6 @@ final class Configuration implements \JsonSerializable
     public function endpoint(): string
     {
         return $this->baseUri() . 'graphql.json';
-    }
-
-    /**
-     * Accepts a bare handle (`my-store`), a hostname, or a pasted URL — scheme,
-     * path and query are dropped. Anything that isn't a hostname is rejected
-     * rather than silently producing a broken endpoint, and so is a hostname
-     * outside `myshopify.com` unless custom hosts were allowed.
-     */
-    private static function resolveHost(string $shop, bool $allowCustomHost): string
-    {
-        $host = (string) preg_replace('#^https?://#i', '', trim($shop));
-        $host = strtolower((string) preg_replace('#[/?\#].*$#', '', $host));
-
-        if (preg_match('/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$/', $host) !== 1) {
-            throw new \InvalidArgumentException("Invalid shop \"{$shop}\" (expected a handle like \"my-store\" or a hostname).");
-        }
-
-        if (!str_contains($host, '.')) {
-            return "{$host}.myshopify.com";
-        }
-
-        if (!$allowCustomHost && preg_match('/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.myshopify\.com$/', $host) !== 1) {
-            throw new \InvalidArgumentException(
-                "Invalid shop \"{$shop}\": not a myshopify.com host. Pass allowCustomHost: true to use another host.",
-            );
-        }
-
-        return $host;
     }
 
     /**

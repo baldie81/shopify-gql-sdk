@@ -6,6 +6,28 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **OAuth with expiring offline tokens.** Custom apps can no longer be made in
+  the Shopify admin, and an app created on or after December 1, 2026 only gets
+  access tokens that last an hour, renewed with a refresh token that is
+  replaced on every use. New, under `Auth\`:
+  - `OAuthClient` — the authorization link, the checks on the redirect back
+    (`hmac`, `shop`, `state`), the exchange of the code, `refresh()`, and
+    `migrate()` to swap an old non-expiring token for an expiring pair.
+  - `RefreshingAccessToken` — gives the stored access token and renews it a
+    minute before it expires, inside the store's lock.
+  - `TokenStore`, with `JsonFileTokenStore` (one file per shop, mode 0600,
+    `flock()`) and `InMemoryTokenStore`; `TokenSet` is what they keep.
+  - `OAuthException`, `AuthorizationRequiredException` (nothing left to renew
+    with: authorize the app again) and `TokenStoreException`.
+- `ShopifyClient::create()` takes an optional `AccessTokenProvider`. The token
+  is then asked from it before every request instead of being fixed when the
+  client is built. `Configuration`'s `accessToken` may be left out in that case.
+- `Configuration::host()`.
+
+Nothing changes for an app with a fixed access token.
+
 ## [1.7.0] - 2026-11-19
 
 ### Security
